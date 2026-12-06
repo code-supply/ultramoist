@@ -215,10 +215,17 @@ defmodule Ultramoist.WebSocket do
     state.transport.send_frame(state.conn, frame)
   end
 
+  # A candle frame names its coin and interval "s" and "i", where its subscription
+  # calls them "coin" and "interval".
+  @frame_fields %{"candle" => %{"coin" => "s", "interval" => "i"}}
+
+  # @spec SUB-API-008
   defp matches?(subscription, message) do
     subscription["type"] == message["channel"] and
       subscription
       |> Map.delete("type")
-      |> Enum.all?(fn {key, value} -> message["data"][key] == value end)
+      |> Enum.all?(fn {key, value} ->
+        message["data"][get_in(@frame_fields, [message["channel"], key]) || key] == value
+      end)
   end
 end

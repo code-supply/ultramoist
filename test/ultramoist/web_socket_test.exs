@@ -517,6 +517,43 @@ defmodule Ultramoist.WebSocketTest do
                     %{"channel" => "userFills", "data" => %{"fills" => [], "user" => "0xabc"}}}
   end
 
+  # @spec SUB-API-008
+  test "routes a candle frame to the subscription for its coin and interval, which it names as s and i" do
+    {:ok, _agent} = Ultramoist.FakeTransport.start(self())
+
+    {:ok, pid} =
+      Ultramoist.WebSocket.start_link(url: "ws://fake", transport: Ultramoist.FakeTransport)
+
+    assert_receive {:transport_opened, conn, _url}
+
+    test_pid = self()
+    callback = fn message -> send(test_pid, {:callback_invoked, message}) end
+    subscription = %{"type" => "candle", "coin" => "BTC", "interval" => "1m"}
+
+    assert :ok = Ultramoist.WebSocket.subscribe(pid, "candle:BTC:1m", subscription, callback)
+    assert_receive {:frame_sent, _frame}
+
+    for {coin, interval} <- [{"ETH", "1m"}, {"BTC", "5m"}] do
+      other =
+        JSON.encode!(%{
+          "channel" => "candle",
+          "data" => %{"s" => coin, "i" => interval, "c" => "1"}
+        })
+
+      send(pid, {:ws, conn, {:frame, other}})
+    end
+
+    incoming =
+      JSON.encode!(%{"channel" => "candle", "data" => %{"s" => "BTC", "i" => "1m", "c" => "2"}})
+
+    send(pid, {:ws, conn, {:frame, incoming}})
+
+    assert_receive {:callback_invoked,
+                    %{"channel" => "candle", "data" => %{"s" => "BTC", "i" => "1m", "c" => "2"}}}
+
+    refute_receive {:callback_invoked, _other}, 50
+  end
+
   # @spec TELEM-API-013
   test "emits telemetry naming the channel and how many subscriptions a frame matched" do
     {:ok, _agent} = Ultramoist.FakeTransport.start(self())
