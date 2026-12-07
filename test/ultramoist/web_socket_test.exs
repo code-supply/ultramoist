@@ -554,6 +554,38 @@ defmodule Ultramoist.WebSocketTest do
     refute_receive {:callback_invoked, _other}, 50
   end
 
+  # @spec SUB-API-009
+  test "routes a trades frame, which carries a list of trades, to the subscription for their coin" do
+    {:ok, _agent} = Ultramoist.FakeTransport.start(self())
+
+    {:ok, pid} =
+      Ultramoist.WebSocket.start_link(url: "ws://fake", transport: Ultramoist.FakeTransport)
+
+    assert_receive {:transport_opened, conn, _url}
+
+    test_pid = self()
+    callback = fn message -> send(test_pid, {:callback_invoked, message}) end
+    subscription = %{"type" => "trades", "coin" => "xyz:CRWD"}
+
+    assert :ok = Ultramoist.WebSocket.subscribe(pid, "trades:xyz:CRWD", subscription, callback)
+    assert_receive {:frame_sent, _frame}
+
+    other =
+      JSON.encode!(%{"channel" => "trades", "data" => [%{"coin" => "xyz:NET", "tid" => 1}]})
+
+    send(pid, {:ws, conn, {:frame, other}})
+
+    incoming =
+      JSON.encode!(%{"channel" => "trades", "data" => [%{"coin" => "xyz:CRWD", "tid" => 2}]})
+
+    send(pid, {:ws, conn, {:frame, incoming}})
+
+    assert_receive {:callback_invoked,
+                    %{"channel" => "trades", "data" => [%{"coin" => "xyz:CRWD", "tid" => 2}]}}
+
+    refute_receive {:callback_invoked, _other}, 50
+  end
+
   # @spec TELEM-API-013
   test "emits telemetry naming the channel and how many subscriptions a frame matched" do
     {:ok, _agent} = Ultramoist.FakeTransport.start(self())

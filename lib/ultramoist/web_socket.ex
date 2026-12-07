@@ -220,12 +220,19 @@ defmodule Ultramoist.WebSocket do
   @frame_fields %{"candle" => %{"coin" => "s", "interval" => "i"}}
 
   # @spec SUB-API-008
+  # @spec SUB-API-009
   defp matches?(subscription, message) do
+    data = routing_data(message["data"])
+
     subscription["type"] == message["channel"] and
       subscription
       |> Map.delete("type")
       |> Enum.all?(fn {key, value} ->
-        message["data"][get_in(@frame_fields, [message["channel"], key]) || key] == value
+        data[get_in(@frame_fields, [message["channel"], key]) || key] == value
       end)
   end
+
+  # A trades frame carries a list of trades, all for the subscribed coin.
+  defp routing_data([first | _rest]), do: first
+  defp routing_data(data), do: data
 end
