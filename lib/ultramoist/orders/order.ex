@@ -85,6 +85,7 @@ defmodule Ultramoist.Orders.Order do
   end
 
   defp tif(:post_only), do: "Alo"
+  defp tif(:ioc), do: "Ioc"
   defp tif(nil), do: "Gtc"
 
   # @spec ORD-DATA-002

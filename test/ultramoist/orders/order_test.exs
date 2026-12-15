@@ -76,6 +76,20 @@ defmodule Ultramoist.Orders.OrderTest do
            ]
   end
 
+  # @spec ORD-DATA-026
+  test "builds an immediate-or-cancel order action that discards what does not fill at once" do
+    assert Ultramoist.Orders.Order.build_place_action(0, true, "100.5", "0.1",
+             time_in_force: :ioc,
+             reduce_only: true
+           ) == [
+             type: "order",
+             orders: [
+               [a: 0, b: true, p: "100.5", s: "0.1", r: true, t: [limit: [tif: "Ioc"]]]
+             ],
+             grouping: "na"
+           ]
+  end
+
   # @spec ORD-DATA-016
   test "builds an order action carrying a client id when client_id is given" do
     assert Ultramoist.Orders.Order.build_place_action(0, true, "100.5", "0.1",
