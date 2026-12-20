@@ -161,6 +161,14 @@ defmodule Ultramoist.WebSocket do
     {:noreply, state}
   end
 
+  # A socket the transport gave up on can still deliver to this process, and an answer
+  # that comes late is not ours. Only socket messages are ignored; anything else still fails.
+  def handle_info({tag, _socket, _data}, state) when tag in [:ssl, :tcp, :ssl_error, :tcp_error],
+    do: {:noreply, state}
+
+  def handle_info({tag, _socket}, state) when tag in [:ssl_closed, :tcp_closed],
+    do: {:noreply, state}
+
   defp attempt_connect(state) do
     metadata = %{url: state.url}
 

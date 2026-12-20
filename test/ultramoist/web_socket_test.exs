@@ -233,6 +233,21 @@ defmodule Ultramoist.WebSocketTest do
     assert Ultramoist.WebSocket.status(pid) == :connected
   end
 
+  test "ignores a raw socket message from a connection it gave up on instead of crashing" do
+    {:ok, _agent} = Ultramoist.FakeTransport.start(self())
+
+    {:ok, pid} =
+      Ultramoist.WebSocket.start_link(url: "ws://fake", transport: Ultramoist.FakeTransport)
+
+    assert_receive {:transport_opened, _conn, _url}
+
+    send(pid, {:ssl, make_ref(), "HTTP/1.1 101 Switching Protocols\r\n\r\n"})
+    send(pid, {:ssl_closed, make_ref()})
+
+    assert Ultramoist.WebSocket.status(pid) == :connected
+    assert Process.alive?(pid)
+  end
+
   # @spec TELEM-API-011
   test "emits telemetry naming the key, subscription, and outcome for a subscribe call" do
     {:ok, _agent} = Ultramoist.FakeTransport.start(self())

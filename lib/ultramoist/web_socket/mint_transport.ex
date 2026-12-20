@@ -7,12 +7,18 @@ defmodule Ultramoist.WebSocket.MintTransport do
 
   alias Ultramoist.WebSocket.MintTransport.Loop
 
-  @impl true
-  def open(url, owner) do
-    uri = URI.parse(url)
+  @default_upgrade_timeout 5_000
 
-    case Mint.HTTP.connect(:https, uri.host, uri.port) do
-      {:ok, conn} -> upgrade(conn, uri.path, owner)
+  # The options exist so a test can point this at a local server with its own certificate
+  # and a short wait; nothing in normal use passes them.
+  @impl true
+  def open(url, owner, opts \\ []) do
+    uri = URI.parse(url)
+    transport_opts = Keyword.get(opts, :transport_opts, [])
+    upgrade_timeout = Keyword.get(opts, :upgrade_timeout, @default_upgrade_timeout)
+
+    case Mint.HTTP.connect(:https, uri.host, uri.port, transport_opts: transport_opts) do
+      {:ok, conn} -> upgrade(conn, uri.path, owner, upgrade_timeout)
       {:error, reason} -> {:error, reason}
     end
   end
@@ -23,15 +29,15 @@ defmodule Ultramoist.WebSocket.MintTransport do
   @impl true
   def close(conn), do: GenServer.stop(conn)
 
-  defp upgrade(conn, path, owner) do
+  defp upgrade(conn, path, owner, upgrade_timeout) do
     case Mint.WebSocket.upgrade(:wss, conn, path, []) do
-      {:ok, conn, ref} -> await_and_start_loop(conn, ref, owner)
-      {:error, _conn, reason} -> {:error, reason}
+      {:ok, conn, ref} -> await_and_start_loop(conn, ref, owner, upgrade_timeout)
+      {:error, conn, reason} -> give_up(conn, reason)
     end
   end
 
-  defp await_and_start_loop(conn, ref, owner) do
-    case await_upgrade(conn, ref) do
+  defp await_and_start_loop(conn, ref, owner, upgrade_timeout) do
+    case await_upgrade(conn, ref, upgrade_timeout) do
       {:ok, conn, websocket} ->
         {:ok, loop_pid} =
           Loop.start_link(conn: conn, ref: ref, websocket: websocket, owner: owner)
@@ -40,12 +46,20 @@ defmodule Ultramoist.WebSocket.MintTransport do
         send(owner, {:ws, loop_pid, :connected})
         {:ok, loop_pid}
 
-      {:error, _conn, reason} ->
-        {:error, reason}
+      {:error, conn, reason} ->
+        give_up(conn, reason)
     end
   end
 
-  defp await_upgrade(conn, ref, acc \\ %{}) do
+  # A connection abandoned while still open keeps delivering to this process, and an answer
+  # that comes late, as an exchange's does when it is busy, would reach the client's mailbox
+  # as a raw socket message it has no clause for.
+  defp give_up(conn, reason) do
+    {:ok, _closed} = Mint.HTTP.close(conn)
+    {:error, reason}
+  end
+
+  defp await_upgrade(conn, ref, upgrade_timeout, acc \\ %{}) do
     receive do
       message when Mint.HTTP.is_connection_message(conn, message) ->
         case Mint.WebSocket.stream(conn, message) do
@@ -55,17 +69,17 @@ defmodule Ultramoist.WebSocket.MintTransport do
             if acc[:done] do
               Mint.WebSocket.new(conn, ref, acc[:status], acc[:headers] || [])
             else
-              await_upgrade(conn, ref, acc)
+              await_upgrade(conn, ref, upgrade_timeout, acc)
             end
 
           {:error, conn, reason, _responses} ->
             {:error, conn, reason}
 
           :unknown ->
-            await_upgrade(conn, ref, acc)
+            await_upgrade(conn, ref, upgrade_timeout, acc)
         end
     after
-      5_000 -> {:error, conn, :timeout}
+      upgrade_timeout -> {:error, conn, :timeout}
     end
   end
 
