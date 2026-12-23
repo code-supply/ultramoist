@@ -152,16 +152,16 @@ defmodule Ultramoist.RealNetworkVerificationTest do
       )
 
     assert_receive {:message,
-                     %{
-                       "channel" => "clearinghouseState",
-                       "data" => %{
-                         "clearinghouseState" => %{
-                           "marginSummary" => %{"accountValue" => _},
-                           "time" => _
-                         }
-                       }
-                     }},
-                    20_000
+                    %{
+                      "channel" => "clearinghouseState",
+                      "data" => %{
+                        "clearinghouseState" => %{
+                          "marginSummary" => %{"accountValue" => _},
+                          "time" => _
+                        }
+                      }
+                    }},
+                   20_000
   end
 
   test "resolves a real HIP-3 builder-deployed asset (xyz:GOLD) alongside the native universe" do
@@ -299,7 +299,9 @@ defmodule Ultramoist.RealNetworkVerificationTest do
     {:ok, %{asset_index: asset_index}} = Ultramoist.AssetCache.lookup(cache_pid, "BTC")
 
     assert :ok =
-             Ultramoist.Orders.Order.cancel(opts ++ [asset_index: asset_index, order_id: order_id])
+             Ultramoist.Orders.Order.cancel(
+               opts ++ [asset_index: asset_index, order_id: order_id]
+             )
   end
 
   test "places a real trailing stop on a very low-priced coin that retraces by a percentage, then cancels it" do
@@ -339,7 +341,9 @@ defmodule Ultramoist.RealNetworkVerificationTest do
     {:ok, %{asset_index: asset_index}} = Ultramoist.AssetCache.lookup(cache_pid, "HMSTR")
 
     assert :ok =
-             Ultramoist.Orders.Order.cancel(opts ++ [asset_index: asset_index, order_id: order_id])
+             Ultramoist.Orders.Order.cancel(
+               opts ++ [asset_index: asset_index, order_id: order_id]
+             )
   end
 
   test "fetches a real wallet's HIP-3 dex-scoped open orders without erroring" do
@@ -352,5 +356,59 @@ defmodule Ultramoist.RealNetworkVerificationTest do
              )
 
     assert is_list(orders)
+  end
+
+  # @spec WSP-API-009
+  test "places and cancels a real limit order over the WebSocket on Hyperliquid testnet" do
+    priv_key =
+      "ULTRAMOIST_TESTNET_PRIV_KEY"
+      |> System.fetch_env!()
+      |> String.trim_leading("0x")
+      |> Base.decode16!(case: :mixed)
+
+    base_url = Ultramoist.Config.info_url(:testnet)
+
+    {:ok, mids} = Ultramoist.Http.info_request(%{"type" => "allMids"}, base_url: base_url)
+    {btc_mid, _} = Float.parse(mids["BTC"])
+    limit_price = (btc_mid * 0.5) |> trunc() |> to_string()
+
+    {:ok, cache_pid} = Ultramoist.AssetCache.start_link(base_url: base_url)
+
+    {:ok, web_socket} =
+      Ultramoist.WebSocket.start_link(
+        url: Ultramoist.Config.web_socket_url(:testnet),
+        transport: Ultramoist.WebSocket.MintTransport
+      )
+
+    wait_until_connected(web_socket)
+    http = {Ultramoist.WebSocket.Exchange, web_socket: web_socket}
+
+    assert {:ok, order_id} =
+             Ultramoist.Orders.Order.place_limit(cache_pid, "BTC", true, limit_price, "0.001",
+               priv_key: priv_key,
+               source: Ultramoist.Signer.testnet_source(),
+               base_url: base_url,
+               http: http
+             )
+
+    {:ok, %{asset_index: asset_index}} = Ultramoist.AssetCache.lookup(cache_pid, "BTC")
+
+    assert :ok =
+             Ultramoist.Orders.Order.cancel(
+               asset_index: asset_index,
+               order_id: order_id,
+               priv_key: priv_key,
+               source: Ultramoist.Signer.testnet_source(),
+               base_url: base_url,
+               http: http
+             )
+  end
+
+  defp wait_until_connected(web_socket, attempts \\ 50) do
+    cond do
+      Ultramoist.WebSocket.status(web_socket) == :connected -> :ok
+      attempts == 0 -> flunk("the WebSocket did not connect")
+      true -> Process.sleep(100) && wait_until_connected(web_socket, attempts - 1)
+    end
   end
 end
