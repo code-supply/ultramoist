@@ -404,6 +404,67 @@ defmodule Ultramoist.RealNetworkVerificationTest do
              )
   end
 
+  # @spec MOD-API-004
+  test "modifies a real resting order by its client id on Hyperliquid testnet: the price changes, the order id does too" do
+    priv_key =
+      "ULTRAMOIST_TESTNET_PRIV_KEY"
+      |> System.fetch_env!()
+      |> String.trim_leading("0x")
+      |> Base.decode16!(case: :mixed)
+
+    master = "0x004afA659f84A08FC6A4FD3ad3Ad3fF49C13f25F"
+    base_url = Ultramoist.Config.info_url(:testnet)
+    {:ok, mids} = Ultramoist.Http.info_request(%{"type" => "allMids"}, base_url: base_url)
+    {btc_mid, _} = Float.parse(mids["BTC"])
+    first_price = (btc_mid * 0.5) |> trunc() |> to_string()
+    second_price = (btc_mid * 0.5 + 100) |> trunc() |> to_string()
+    client_id = "0x" <> Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    {:ok, cache_pid} = Ultramoist.AssetCache.start_link(base_url: base_url)
+    {:ok, %{asset_index: asset_index}} = Ultramoist.AssetCache.lookup(cache_pid, "BTC")
+
+    signing = [
+      priv_key: priv_key,
+      source: Ultramoist.Signer.testnet_source(),
+      base_url: base_url
+    ]
+
+    find = fn ->
+      {:ok, orders} = Ultramoist.Orders.fetch_open(master, base_url: base_url)
+      Enum.find(orders, &(&1.client_id == client_id))
+    end
+
+    assert {:ok, placed_id} =
+             Ultramoist.Orders.Order.place_limit(
+               cache_pid,
+               "BTC",
+               true,
+               first_price,
+               "0.001",
+               signing ++ [time_in_force: :post_only, client_id: client_id]
+             )
+
+    assert :ok =
+             Ultramoist.Orders.Order.modify(
+               cache_pid,
+               "BTC",
+               client_id,
+               true,
+               second_price,
+               "0.001",
+               signing ++ [time_in_force: :post_only, client_id: client_id]
+             )
+
+    modified = Enum.find_value(1..20, fn _ -> find.() || Process.sleep(200) end)
+    assert modified.order_id != placed_id
+    assert Decimal.equal?(modified.limit_price, Decimal.new(second_price))
+
+    assert :ok =
+             Ultramoist.Orders.Order.cancel(
+               [asset_index: asset_index, order_id: modified.order_id] ++ signing
+             )
+  end
+
   defp wait_until_connected(web_socket, attempts \\ 50) do
     cond do
       Ultramoist.WebSocket.status(web_socket) == :connected -> :ok

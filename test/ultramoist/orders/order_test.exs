@@ -155,11 +155,13 @@ defmodule Ultramoist.Orders.OrderTest do
   test "parses a batch request rejected before it reached order processing into a single overall error" do
     response = %{
       "status" => "err",
-      "response" => "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."
+      "response" =>
+        "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."
     }
 
     assert Ultramoist.Orders.Order.parse_batch_place_response(response) ==
-             {:error, "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."}
+             {:error,
+              "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."}
   end
 
   # @spec ORD-DATA-002
@@ -208,11 +210,13 @@ defmodule Ultramoist.Orders.OrderTest do
   test "parses a request rejected before it reached order processing into the exchange's rejection reason" do
     response = %{
       "status" => "err",
-      "response" => "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."
+      "response" =>
+        "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."
     }
 
     assert Ultramoist.Orders.Order.parse_place_response(response) ==
-             {:error, "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."}
+             {:error,
+              "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."}
   end
 
   # @spec LEV-DATA-001
@@ -353,11 +357,13 @@ defmodule Ultramoist.Orders.OrderTest do
   test "parses a batch cancel rejected before it reached order processing into a single overall error" do
     response = %{
       "status" => "err",
-      "response" => "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."
+      "response" =>
+        "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."
     }
 
     assert Ultramoist.Orders.Order.parse_batch_cancel_response(response) ==
-             {:error, "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."}
+             {:error,
+              "User or API Wallet 0x1234567890123456789012345678901234567890 does not exist."}
   end
 
   test "truncates price to Hyperliquid's tick-size and significant-figure rules" do
@@ -980,5 +986,144 @@ defmodule Ultramoist.Orders.OrderTest do
              source: Ultramoist.Signer.testnet_source(),
              http: {Ultramoist.FakeHttp, stub: exchange_stub}
            ) == [:ok, :ok]
+  end
+
+  # @spec MOD-DATA-001
+  test "builds a modify action from the order's id and the order it is to become" do
+    assert Ultramoist.Orders.Order.build_modify_action(1234, 3, true, "100.5", "0.1") == [
+             type: "modify",
+             oid: 1234,
+             order: [a: 3, b: true, p: "100.5", s: "0.1", r: false, t: [limit: [tif: "Gtc"]]]
+           ]
+  end
+
+  # @spec MOD-DATA-002
+  test "keeps the time in force, reduce-only and client id of the order it is to become" do
+    assert Ultramoist.Orders.Order.build_modify_action(1234, 3, false, "100.5", "0.1",
+             time_in_force: :post_only,
+             reduce_only: true,
+             client_id: "0xabc"
+           ) == [
+             type: "modify",
+             oid: 1234,
+             order: [
+               a: 3,
+               b: false,
+               p: "100.5",
+               s: "0.1",
+               r: true,
+               t: [limit: [tif: "Alo"]],
+               c: "0xabc"
+             ]
+           ]
+  end
+
+  # @spec MOD-DATA-003
+  test "asks for the new order to be placed whether or not the old one could be cancelled only when told to, and says nothing otherwise" do
+    action =
+      Ultramoist.Orders.Order.build_modify_action(1234, 3, true, "100.5", "0.1",
+        always_place: true
+      )
+
+    assert Keyword.get(action, :a) == true
+
+    refute Keyword.has_key?(
+             Ultramoist.Orders.Order.build_modify_action(1234, 3, true, "100.5", "0.1",
+               always_place: false
+             ),
+             :a
+           )
+  end
+
+  # @spec MOD-DATA-004
+  test "reads Hyperliquid's modify response, which names no order id, as done, and a refusal as its reason" do
+    assert :ok =
+             Ultramoist.Orders.Order.parse_modify_response(%{
+               "status" => "ok",
+               "response" => %{"type" => "default"}
+             })
+
+    assert {:error, "Cannot modify canceled or filled order"} =
+             Ultramoist.Orders.Order.parse_modify_response(%{
+               "status" => "err",
+               "response" => "Cannot modify canceled or filled order"
+             })
+  end
+
+  defp modify_cache do
+    meta_stub = fn %{"type" => "meta"}, _opts ->
+      {:ok, %{"universe" => [%{"name" => "BTC", "szDecimals" => 5}]}}
+    end
+
+    {:ok, cache_pid} =
+      Ultramoist.AssetCache.start_link(
+        base_url: "unused",
+        http: {Ultramoist.FakeHttp, stub: meta_stub}
+      )
+
+    cache_pid
+  end
+
+  # @spec MOD-API-001
+  test "modifies an order by its id: resolves the asset, formats price and size, signs, submits, and says whether it took" do
+    test_pid = self()
+
+    exchange_stub = fn action, _opts ->
+      send(test_pid, {:submitted, action})
+      {:ok, %{"status" => "ok", "response" => %{"type" => "default"}}}
+    end
+
+    assert :ok =
+             Ultramoist.Orders.Order.modify(modify_cache(), "BTC", 4321, true, "1.0", "0.001",
+               priv_key: :crypto.hash(:sha256, "order test private key"),
+               source: Ultramoist.Signer.testnet_source(),
+               time_in_force: :post_only,
+               http: {Ultramoist.FakeHttp, stub: exchange_stub}
+             )
+
+    assert_receive {:submitted, action}
+
+    assert action == [
+             type: "modify",
+             oid: 4321,
+             order: [a: 0, b: true, p: "1", s: "0.001", r: false, t: [limit: [tif: "Alo"]]]
+           ]
+  end
+
+  # @spec MOD-API-002
+  test "modifies an order by its client id, which the order keeps when its id changes" do
+    test_pid = self()
+    cloid = "0x152b46aa501692da584b6096ed03779e"
+
+    exchange_stub = fn action, _opts ->
+      send(test_pid, {:submitted, action})
+      {:ok, %{"status" => "ok", "response" => %{"type" => "default"}}}
+    end
+
+    assert :ok =
+             Ultramoist.Orders.Order.modify(modify_cache(), "BTC", cloid, true, "1.0", "0.001",
+               priv_key: :crypto.hash(:sha256, "order test private key"),
+               source: Ultramoist.Signer.testnet_source(),
+               client_id: cloid,
+               http: {Ultramoist.FakeHttp, stub: exchange_stub}
+             )
+
+    assert_receive {:submitted, action}
+    assert action[:oid] == cloid
+    assert action[:order][:c] == cloid
+  end
+
+  # @spec MOD-API-003
+  test "returns the reason when the exchange will not modify the order" do
+    exchange_stub = fn _action, _opts ->
+      {:ok, %{"status" => "err", "response" => "Cannot modify canceled or filled order"}}
+    end
+
+    assert {:error, "Cannot modify canceled or filled order"} =
+             Ultramoist.Orders.Order.modify(modify_cache(), "BTC", 1, true, "1.0", "0.001",
+               priv_key: :crypto.hash(:sha256, "order test private key"),
+               source: Ultramoist.Signer.testnet_source(),
+               http: {Ultramoist.FakeHttp, stub: exchange_stub}
+             )
   end
 end

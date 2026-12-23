@@ -71,6 +71,27 @@ defmodule Ultramoist.Orders.Order do
     ]
   end
 
+  # Replaces a resting order with the one described. `always_place: true` asks for the new order to be placed
+  # even if the old one could not be cancelled; Hyperliquid wants the field left out, not false, when it is not.
+  # @spec MOD-DATA-001
+  # @spec MOD-DATA-002
+  # @spec MOD-DATA-003
+  def build_modify_action(order_id, asset_index, is_buy, limit_px, sz, opts \\ []) do
+    spec =
+      order_spec(
+        asset_index,
+        is_buy,
+        limit_px,
+        sz,
+        Keyword.get(opts, :reduce_only, false),
+        Keyword.get(opts, :time_in_force),
+        Keyword.get(opts, :client_id)
+      )
+
+    action = [type: "modify", oid: order_id, order: spec]
+    if Keyword.get(opts, :always_place), do: action ++ [a: true], else: action
+  end
+
   defp order_spec(asset_index, is_buy, limit_px, sz, reduce_only, time_in_force, client_id \\ nil) do
     base = [
       a: asset_index,
@@ -194,6 +215,34 @@ defmodule Ultramoist.Orders.Order do
       end
     end
   end
+
+  # @spec MOD-API-001
+  def modify(cache_pid, coin, order_id, is_buy, limit_px, sz, opts) do
+    with {:ok, %{asset_index: asset_index, size_decimals: size_decimals}} <-
+           Ultramoist.AssetCache.lookup(cache_pid, coin) do
+      action =
+        build_modify_action(
+          order_id,
+          asset_index,
+          is_buy,
+          format_price(limit_px, size_decimals),
+          format_size(sz, size_decimals),
+          Keyword.take(opts, [:reduce_only, :time_in_force, :client_id, :always_place])
+        )
+
+      with {:ok, response} <- sign_and_submit(action, Keyword.drop(opts, [:always_place])) do
+        parse_modify_response(response)
+      end
+    end
+  end
+
+  # What Hyperliquid answers, seen on testnet (its documentation shows no modify response): done is
+  # `"status": "ok"` with a response of type "default" and no order id, because a modify is a cancel and a
+  # new order, so the order has a new id (and the time of the modify); a refusal is `"status": "err"` with
+  # the reason as the response. To keep hold of the order, give it a client id and modify by that.
+  # @spec MOD-DATA-004
+  def parse_modify_response(%{"status" => "ok", "response" => %{"type" => "default"}}), do: :ok
+  def parse_modify_response(%{"status" => "err", "response" => reason}), do: {:error, reason}
 
   # @spec ORD-API-009
   def place_stop(cache_pid, coin, is_buy, trigger_px, limit_px, sz, opts) do
