@@ -75,6 +75,9 @@ defmodule Ultramoist.Http do
     unless enabled?, do: raise("real network requests are disabled: #{inspect(metadata)}")
   end
 
+  # The action as the JSON object Hyperliquid takes, for the HTTP client and the WebSocket one alike.
+  def json_action(action), do: to_json(action)
+
   defp to_json(keyword_list) when is_list(keyword_list) do
     if Keyword.keyword?(keyword_list) do
       Map.new(keyword_list, fn {key, value} -> {to_string(key), to_json(value)} end)

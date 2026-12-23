@@ -1,5 +1,6 @@
 defmodule Ultramoist.WebSocketPostTest do
-  use ExUnit.Case, async: true
+  # async: false - Ultramoist.FakeTransport registers its fake connection by name
+  use ExUnit.Case, async: false
 
   @request %{"type" => "action", "payload" => %{"action" => %{"type" => "order"}, "nonce" => 1}}
 
