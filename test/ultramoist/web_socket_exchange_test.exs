@@ -72,4 +72,17 @@ defmodule Ultramoist.WebSocket.ExchangeTest do
 
     assert {:error, :timeout} = Task.await(exchange(pid, timeout: 20))
   end
+
+  # @spec WSP-API-008
+  test "leaves info and stats requests to the HTTP client, so it can stand in for it whole" do
+    opts = [base_url: "http://unused.invalid", real_network: false]
+
+    assert_raise RuntimeError, ~r/real network/, fn ->
+      Exchange.info_request(%{"type" => "meta"}, opts)
+    end
+
+    assert_raise RuntimeError, ~r/real network/, fn ->
+      Exchange.stats_request("vaults", opts)
+    end
+  end
 end

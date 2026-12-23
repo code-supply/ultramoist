@@ -5,8 +5,18 @@ defmodule Ultramoist.WebSocket.Exchange do
   # place of an HTTP POST to /exchange. It takes the same options as `Ultramoist.Http.exchange_request/2`
   # (the signature, nonce and vault address) and plugs in the same way, as
   # `http: {Ultramoist.WebSocket.Exchange, web_socket: pid}`. The action is signed before it gets here.
+  @behaviour Ultramoist.Http.Client
+
   @default_timeout 10_000
 
+  # Only exchange actions go over the socket; the rest are the HTTP client's.
+  @impl true
+  def info_request(body, opts), do: Ultramoist.Http.info_request(body, opts)
+
+  @impl true
+  def stats_request(type, opts), do: Ultramoist.Http.stats_request(type, opts)
+
+  @impl true
   def exchange_request(action, opts) do
     web_socket = Keyword.fetch!(opts, :web_socket)
 
