@@ -23,6 +23,13 @@ defmodule Ultramoist.WebSocket do
 
   def unsubscribe(pid, key), do: GenServer.call(pid, {:unsubscribe, key}, :infinity)
 
+  # Posts a request over the socket (an exchange action or an info request, in the form Hyperliquid
+  # documents for WebSocket "post" requests) and waits for the response that carries its id.
+  # `{:error, :not_connected}` while the socket is down, `{:error, :timeout}` if no response comes in time.
+  def post(pid, request, timeout \\ 10_000) do
+    GenServer.call(pid, {:post, request, timeout}, :infinity)
+  end
+
   @impl true
   def init(opts) do
     url = Keyword.get_lazy(opts, :url, &Ultramoist.Config.web_socket_url/0)
@@ -37,7 +44,9 @@ defmodule Ultramoist.WebSocket do
       reconnect_attempts: 0,
       backoff_delay: backoff_delay,
       subscriptions: %{},
-      last_messages: %{}
+      last_messages: %{},
+      next_post_id: 0,
+      pending_posts: %{}
     }
 
     {:ok, state, {:continue, :connect}}
@@ -52,6 +61,25 @@ defmodule Ultramoist.WebSocket do
   def handle_call(:status, _from, state) do
     {:reply, state.status, state}
   end
+
+  # @spec WSP-API-001
+  def handle_call({:post, request, timeout}, from, %{status: :connected} = state) do
+    id = state.next_post_id + 1
+
+    :ok =
+      state.transport.send_frame(
+        state.conn,
+        JSON.encode!(%{"method" => "post", "id" => id, "request" => request})
+      )
+
+    timer = Process.send_after(self(), {:post_timeout, id}, timeout)
+
+    {:noreply,
+     %{state | next_post_id: id, pending_posts: Map.put(state.pending_posts, id, {from, timer})}}
+  end
+
+  def handle_call({:post, _request, _timeout}, _from, state),
+    do: {:reply, {:error, :not_connected}, state}
 
   # @spec WS-API-004
   @impl true
@@ -121,26 +149,7 @@ defmodule Ultramoist.WebSocket do
   # @spec SUB-API-006
   @impl true
   def handle_info({:ws, conn, {:frame, text}}, %{conn: conn} = state) do
-    message = JSON.decode!(text)
-
-    {last_messages, match_count} =
-      Enum.reduce(state.subscriptions, {state.last_messages, 0}, fn
-        {_key, %{subscription: subscription, callback: callback}}, {acc, count} ->
-          if matches?(subscription, message) do
-            callback.(message)
-            {Map.put(acc, subscription, message), count + 1}
-          else
-            {acc, count}
-          end
-      end)
-
-    :telemetry.execute([:ultramoist, :web_socket, :frame_received], %{}, %{
-      url: state.url,
-      channel: message["channel"],
-      match_count: match_count
-    })
-
-    {:noreply, %{state | last_messages: last_messages}}
+    {:noreply, deliver(JSON.decode!(text), state)}
   end
 
   # @spec WS-API-002
@@ -148,8 +157,11 @@ defmodule Ultramoist.WebSocket do
   def handle_info({:ws, conn, :disconnected}, %{conn: conn} = state) do
     :telemetry.execute([:ultramoist, :web_socket, :disconnected], %{}, %{url: state.url})
 
-    {:noreply, schedule_reconnect(state)}
+    {:noreply, state |> answer_all_posts({:error, :disconnected}) |> schedule_reconnect()}
   end
+
+  def handle_info({:post_timeout, id}, state),
+    do: {:noreply, answer_post(state, id, {:error, :timeout})}
 
   def handle_info(:reconnect, state) do
     {:noreply, attempt_connect(state)}
@@ -168,6 +180,50 @@ defmodule Ultramoist.WebSocket do
 
   def handle_info({tag, _socket}, state) when tag in [:ssl_closed, :tcp_closed],
     do: {:noreply, state}
+
+  # A response to a post goes to the caller that is waiting for it; any other frame to the subscriptions.
+  defp deliver(%{"channel" => "post", "data" => %{"id" => id, "response" => response}}, state),
+    do: answer_post(state, id, {:ok, response})
+
+  # @spec SUB-API-002
+  # @spec SUB-API-006
+  defp deliver(message, state) do
+    {last_messages, match_count} =
+      Enum.reduce(state.subscriptions, {state.last_messages, 0}, fn
+        {_key, %{subscription: subscription, callback: callback}}, {acc, count} ->
+          if matches?(subscription, message) do
+            callback.(message)
+            {Map.put(acc, subscription, message), count + 1}
+          else
+            {acc, count}
+          end
+      end)
+
+    :telemetry.execute([:ultramoist, :web_socket, :frame_received], %{}, %{
+      url: state.url,
+      channel: message["channel"],
+      match_count: match_count
+    })
+
+    %{state | last_messages: last_messages}
+  end
+
+  # The caller is answered once, whichever of the response and the timeout comes first.
+  defp answer_post(state, id, result) do
+    case Map.pop(state.pending_posts, id) do
+      {{from, timer}, pending} ->
+        Process.cancel_timer(timer)
+        GenServer.reply(from, result)
+        %{state | pending_posts: pending}
+
+      {nil, _pending} ->
+        state
+    end
+  end
+
+  defp answer_all_posts(state, result) do
+    Enum.reduce(Map.keys(state.pending_posts), state, &answer_post(&2, &1, result))
+  end
 
   defp attempt_connect(state) do
     metadata = %{url: state.url}
