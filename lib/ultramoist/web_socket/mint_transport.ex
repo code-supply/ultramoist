@@ -42,9 +42,17 @@ defmodule Ultramoist.WebSocket.MintTransport do
         {:ok, loop_pid} =
           Loop.start_link(conn: conn, ref: ref, websocket: websocket, owner: owner)
 
-        {:ok, ^conn} = Mint.HTTP.controlling_process(conn, loop_pid)
-        send(owner, {:ws, loop_pid, :connected})
-        {:ok, loop_pid}
+        # The socket can close between the upgrade and this hand-over, which is an ordinary
+        # reconnect, not a crash of the client that is opening it.
+        case Mint.HTTP.controlling_process(conn, loop_pid) do
+          {:ok, ^conn} ->
+            send(owner, {:ws, loop_pid, :connected})
+            {:ok, loop_pid}
+
+          {:error, reason} ->
+            GenServer.stop(loop_pid)
+            {:error, reason}
+        end
 
       {:error, conn, reason} ->
         give_up(conn, reason)

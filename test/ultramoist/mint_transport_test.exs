@@ -8,7 +8,8 @@ defmodule Ultramoist.MintTransportTest do
 
   # A TLS server that accepts the connection and reads the upgrade request, but answers it
   # only after a delay, as an exchange does while it is busy. It tells the test when it has.
-  defp start_slow_server(answer_delay_ms) do
+  # Afterwards it either stays open or closes the connection at once.
+  defp start_server(answer_delay_ms, after_answer \\ :stay_open) do
     %{server_config: server_config} =
       :public_key.pkix_test_data(%{
         server_chain: %{root: [key: {:rsa, 2048, 17}], peer: [key: {:rsa, 2048, 17}]},
@@ -31,7 +32,11 @@ defmodule Ultramoist.MintTransportTest do
       Process.sleep(answer_delay_ms)
       :ssl.send(socket, upgrade_answer(request))
       send(test, :late_answer_sent)
-      Process.sleep(2_000)
+
+      case after_answer do
+        :close -> :ssl.close(socket)
+        :stay_open -> Process.sleep(2_000)
+      end
     end)
 
     "wss://127.0.0.1:#{port}/ws"
@@ -55,14 +60,14 @@ defmodule Ultramoist.MintTransportTest do
   end
 
   test "gives up on an upgrade that is not answered within the time it is given" do
-    url = start_slow_server(400)
+    url = start_server(400)
 
     assert {:error, :timeout} =
              MintTransport.open(url, self(), [upgrade_timeout: 100] ++ @own_certificate)
   end
 
   test "closes a connection it gave up on, so the late answer is not delivered to its caller" do
-    url = start_slow_server(400)
+    url = start_server(400)
 
     assert {:error, :timeout} =
              MintTransport.open(url, self(), [upgrade_timeout: 100] ++ @own_certificate)
@@ -70,5 +75,14 @@ defmodule Ultramoist.MintTransportTest do
     assert_receive :late_answer_sent, 2_000
     refute_receive {:ssl, _socket, _answer}, 300
     refute_receive {:ssl_closed, _socket}, 100
+  end
+
+  test "reports a connection that closes straight after the upgrade, instead of crashing" do
+    url = start_server(0, :close)
+
+    case MintTransport.open(url, self(), @own_certificate) do
+      {:error, _reason} -> :ok
+      {:ok, loop} -> assert_receive {:ws, ^loop, :disconnected}, 2_000
+    end
   end
 end
